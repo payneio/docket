@@ -48,11 +48,22 @@ debug_dump "$WS" "stdout" "$OUT"
 # The first version reached for any `.text` or `.content` it could find, which
 # matched the *prompt echoed back in the user message* -- so the register was
 # posted a slice of its own instructions as the agent's report.
+#
+# The last assistant message is not always the one that *said* something: a run
+# that ends on tool calls has `content: []`, and taking it yielded an empty reply
+# and a fall through to the raw tail -- which posted a slice of pi's own JSONL to
+# the register as the agent's report. Take the last assistant message that has
+# text, not the last one.
 REPLY="$(printf '%s' "$OUT" | jq -rs '
-  ([.[] | select(.type=="message_end") | .message | select(.role=="assistant")] | last)
-  // ([.[] | select(.type=="agent_end") | .messages[]? | select(.role=="assistant")] | last)
-  | [.content[]? | select(.type=="text") | .text] | join("")' 2>/dev/null)"
-[ -z "$REPLY" ] || [ "$REPLY" = "null" ] && REPLY="$(printf '%s' "$OUT" | tail -c 2000 | tr -d '\000')"
+  def said: [.content[]? | select(.type=="text") | .text] | join("") | select(length > 0);
+  ([.[] | select(.type=="message_end") | .message | select(.role=="assistant") | said] | last)
+  // ([.[] | select(.type=="agent_end") | .messages[]? | select(.role=="assistant") | said] | last)
+  // ""' 2>/dev/null)"
+# Only fall back to the raw tail when there is genuinely nothing to report. A
+# wrapper that posts its assistant's transcript is worse than one that says so.
+if [ -z "$REPLY" ] || [ "$REPLY" = "null" ]; then
+  REPLY="pi returned no text (see the run log; set HARNESS_DEBUG=1 to keep its output)"
+fi
 SUMMARY="$(printf '%s' "$REPLY" | head -c 400 | tr '\n' ' ')"
 
 # Three channels, best first. The tool is validated and can refuse a bad call;

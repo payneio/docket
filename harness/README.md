@@ -275,6 +275,7 @@ running several does not have one name meaning two things:
 
 ```
 CLAUDE_MODEL  CLAUDE_MAX_TURNS  CLAUDE_MCP_CONFIG  CLAUDE_ALLOWED_TOOLS
+AMPLIFIER_AGENT_MCP_CONFIG   a path; merged *under* the harness's own server
 PI_PROVIDER  PI_MODEL
 OPENCODE_MODEL  OPENCODE_AGENT
 AMPLIFIER_PROVIDER  AMPLIFIER_MODEL                     # the `amplifier` CLI

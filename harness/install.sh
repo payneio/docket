@@ -1121,15 +1121,35 @@ SESSION_ID="docket-$(printf '%s' "$SUBJECT" | sha256sum | cut -c1-24)"
 CONFIG="$STATE/host-config.json"
 MCP_FILE="$STATE/mcp.json"
 TOOL="$(install_outcome_tool "$WS" || true)"
-if [ -n "$TOOL" ]; then
-  jq -nc --arg c "$(command -v python3)" --arg a "$TOOL" --arg ws "$WS" \
-    '{mcpServers:{harness:{command:$c, args:[$a], env:{HARNESS_WORKSPACE:$ws}}}}' > "$MCP_FILE"
+
+# Servers the operator gave this principal -- a web search, a database, whatever
+# its job needs -- named by path because the engine takes a path here anyway.
+# Merged under the harness's own rather than replacing it: an agent that loses
+# `report_outcome` reports nothing, and the operator would have no way to know
+# they had taken it away. Ours wins on a name collision for the same reason.
+OPERATOR_MCP="${AMPLIFIER_AGENT_MCP_CONFIG:-}"
+if [ -n "$TOOL" ] || [ -n "$OPERATOR_MCP" ]; then
+  HARNESS_MCP='{}'
+  [ -n "$TOOL" ] && HARNESS_MCP="$(jq -nc --arg c "$(command -v python3)" --arg a "$TOOL" \
+    --arg ws "$WS" '{mcpServers:{harness:{command:$c, args:[$a], env:{HARNESS_WORKSPACE:$ws}}}}')"
+  if [ -n "$OPERATOR_MCP" ] && [ -r "$OPERATOR_MCP" ]; then
+    jq -s '.[0] * .[1]' "$OPERATOR_MCP" <(printf '%s' "$HARNESS_MCP") > "$MCP_FILE" \
+      || printf '%s' "$HARNESS_MCP" > "$MCP_FILE"
+  elif [ -n "$OPERATOR_MCP" ]; then
+    echo "amplifier-agent: AMPLIFIER_AGENT_MCP_CONFIG=$OPERATOR_MCP is not readable" >&2
+    printf '%s' "$HARNESS_MCP" > "$MCP_FILE"
+  else
+    printf '%s' "$HARNESS_MCP" > "$MCP_FILE"
+  fi
 fi
+# `mcp` is pointed at whenever the file has servers, which is now either source.
+[ -s "$MCP_FILE" ] && [ "$(jq -r '.mcpServers | length' "$MCP_FILE" 2>/dev/null)" != "0" ] \
+  && HAVE_MCP=1 || HAVE_MCP=""
 
 # The top level of this file is closed -- an unknown key is an error rather than
 # a warning -- so it is built from exactly the keys the engine documents, and
-# `mcp` is omitted entirely when there is no tool to point at.
-jq -nc --arg mcp "$MCP_FILE" --arg tool "$TOOL" \
+# `mcp` is omitted entirely when there is nothing to point at.
+jq -nc --arg mcp "$MCP_FILE" --arg tool "$HAVE_MCP" \
   --arg provider "${AMPLIFIER_AGENT_PROVIDER:-}" --arg model "${AMPLIFIER_AGENT_MODEL:-}" '
   {approval: {mode: "yes"}}
   + (if $tool == "" then {} else {mcp: {configPath: $mcp}} end)
@@ -1604,11 +1624,22 @@ debug_dump "$WS" "stdout" "$OUT"
 # The first version reached for any `.text` or `.content` it could find, which
 # matched the *prompt echoed back in the user message* -- so the register was
 # posted a slice of its own instructions as the agent's report.
+#
+# The last assistant message is not always the one that *said* something: a run
+# that ends on tool calls has `content: []`, and taking it yielded an empty reply
+# and a fall through to the raw tail -- which posted a slice of pi's own JSONL to
+# the register as the agent's report. Take the last assistant message that has
+# text, not the last one.
 REPLY="$(printf '%s' "$OUT" | jq -rs '
-  ([.[] | select(.type=="message_end") | .message | select(.role=="assistant")] | last)
-  // ([.[] | select(.type=="agent_end") | .messages[]? | select(.role=="assistant")] | last)
-  | [.content[]? | select(.type=="text") | .text] | join("")' 2>/dev/null)"
-[ -z "$REPLY" ] || [ "$REPLY" = "null" ] && REPLY="$(printf '%s' "$OUT" | tail -c 2000 | tr -d '\000')"
+  def said: [.content[]? | select(.type=="text") | .text] | join("") | select(length > 0);
+  ([.[] | select(.type=="message_end") | .message | select(.role=="assistant") | said] | last)
+  // ([.[] | select(.type=="agent_end") | .messages[]? | select(.role=="assistant") | said] | last)
+  // ""' 2>/dev/null)"
+# Only fall back to the raw tail when there is genuinely nothing to report. A
+# wrapper that posts its assistant's transcript is worse than one that says so.
+if [ -z "$REPLY" ] || [ "$REPLY" = "null" ]; then
+  REPLY="pi returned no text (see the run log; set HARNESS_DEBUG=1 to keep its output)"
+fi
 SUMMARY="$(printf '%s' "$REPLY" | head -c 400 | tr '\n' ' ')"
 
 # Three channels, best first. The tool is validated and can refuse a bad call;
