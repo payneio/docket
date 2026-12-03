@@ -229,6 +229,22 @@ async def test_accountable_reads_and_still_does_not_move(owner, agent):
         assert r.status_code == 409
 
 
+async def test_accountable_can_find_what_it_answers_for(owner, agent):
+    """A chief of staff asks as itself and names its principal accountable. The
+    principal has to be able to list those, and `party` (requester or delegate)
+    deliberately does not return them: every agent's harness reads `party` as
+    its work list, and being accountable is not being in the conversation."""
+    from tests.conftest import client_as, issue
+
+    boss = "wild-life:person:55555555-5555-5555-5555-555555555555"
+    mine = await _offer(owner, accountable=boss)
+    await _offer(owner)  # someone else's
+    async with client_as(await issue(boss, "accountable")) as watcher:
+        listed = (await watcher.get("/entries", params={"accountable": boss})).json()
+        assert [e["id"] for e in listed] == [mine["id"]]
+        assert (await watcher.get("/entries", params={"party": boss})).json() == []
+
+
 async def test_two_moves_at_once_give_one_answer_and_one_conflict(owner, agent):
     """The entry row is locked for the move, so the second mover waits and then
     reads the state the first one left. Without the lock both read `offered`,

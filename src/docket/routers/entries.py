@@ -45,6 +45,9 @@ async def list_entries(
     session: AsyncSession = Depends(get_session),
     identity: Identity = Depends(current_identity),
     party: str | None = Query(None, description="entries where this URI is requester or delegate"),
+    accountable: str | None = Query(
+        None, description="entries this URI answers for, though it is not in them"
+    ),
     subject: str | None = Query(None),
     parent_id: uuid.UUID | None = Query(None, description="the children of a redirected entry"),
     open_only: bool = Query(True, description="exclude ended conversations"),
@@ -67,6 +70,8 @@ async def list_entries(
     stmt = service.scope(select(Entry), identity)
     if party:
         stmt = stmt.where((Entry.requester == party) | (Entry.delegate == party))
+    if accountable:
+        stmt = stmt.where(Entry.accountable == accountable)
     if subject:
         stmt = stmt.where(Entry.subject == subject)
     if parent_id:
