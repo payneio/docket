@@ -282,6 +282,7 @@ NEWCRED="$HARNESS_STATE/fresh-box"
 [ "$(moves $E8)" = "offer,accept,update" ] && ok "and worked in the same run" || bad "moves: $(moves $E8)"
 
 echo "== --wait wakes on somebody else's move, not on its own"
+rm -f "$HARNESS_STATE/read-at"   # no pass before these: follow from now
 ( ./harness/runner --wait; echo "rc $?" > "$HARNESS_STATE/w1" ) & W=$!; sleep 2
 WS_START=$(date +%s)
 EW=$(offer waiter "wake up")
@@ -301,6 +302,15 @@ WS_START=$(date +%s); HARNESS_SWEEP_SECONDS=6 ./harness/runner --wait; RCW=$?; W
 
 WS_START=$(date +%s); DOCKET_URL=http://127.0.0.1:19299 ./harness/runner --wait >/dev/null 2>&1; RCW=$?
 [ $RCW -ne 0 ] && ok "an unreachable stream is reported, not waited on" || bad "pretended to wait"
+
+# The race: a move lands after the pass read the register but before --wait
+# subscribes. Following from "now" misses it until the sweep.
+date -u +%Y-%m-%dT%H:%M:%S.%3NZ > "$HARNESS_STATE/read-at"; sleep 1
+offer missed "landed while the pass was working" >/dev/null
+WS_START=$(date +%s); HARNESS_SWEEP_SECONDS=8 ./harness/runner --wait; RCW=$?; WS_END=$(date +%s)
+[ $RCW -eq 0 ] && [ $((WS_END-WS_START)) -le 3 ] \
+  && ok "a move made during the pass still wakes it ($((WS_END-WS_START))s)" || bad "missed it: rc=$RCW, $((WS_END-WS_START))s"
+rm -f "$HARNESS_STATE/read-at"
 
 echo "== and delivers when nothing disagrees"
 E6=$(offer six "really done")

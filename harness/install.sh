@@ -372,13 +372,15 @@ debug_dump() {  # <workspace> <name> <text>
 #: Returns 0 when it waited properly (event or sweep), 1 when the stream could
 #: not be followed at all. A caller that cannot reach the stream must fall back
 #: to sleeping, never to stopping.
-wait_for_work() {
+wait_for_work() {  # [since: ISO instant to replay moves from]
   local sweep="${HARNESS_SWEEP_SECONDS:-900}" me="" ev="" line data by opened=""
+  local url="$DOCKET_URL/stream"
+  [ -n "${1:-}" ] && url="$url?since=$(uri_escape "$1")"
   [ -z "$DOCKET_KEY" ] && DOCKET_KEY="$(docket_credential)"
 
   exec 3< <(curl -sN --max-time "$sweep" \
               -H @<(bearer "$DOCKET_KEY") \
-              -H 'Accept: text/event-stream' "$DOCKET_URL/stream" 2>/dev/null)
+              -H 'Accept: text/event-stream' "$url" 2>/dev/null)
   local pid=$!
 
   while IFS= read -r line <&3; do
@@ -447,8 +449,14 @@ NAME="$(basename "$HARNESS_WRAPPER")"
 # a separate mode rather than a flag on the pass, so the pass stays exactly what
 # it was: ask, work, exit. Deliberately before the lock -- waiting is not
 # working, and holding the lock while idle would stop the next tick ever running.
+#
+# It follows from the moment the last pass read the register, not from now. A
+# move that lands while a pass is working -- the second half of an accept and a
+# deliver, say -- is otherwise in neither: the pass read too early to see it,
+# and a stream opened afterwards starts too late. It then waits for the sweep.
 if [ "${1:-}" = "--wait" ]; then
-  wait_for_work || { log "$NAME cannot follow $DOCKET_URL/stream"; exit 1; }
+  wait_for_work "$(cat "$HARNESS_STATE/read-at" 2>/dev/null)" \
+    || { log "$NAME cannot follow $DOCKET_URL/stream"; exit 1; }
   exit 0
 fi
 
@@ -478,7 +486,11 @@ if [ -z "$ME" ]; then
   exit 1
 fi
 
+# Taken before the read, so a move in between is replayed rather than lost; the
+# cost of the overlap is at most one pass that finds nothing.
+read_at="$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)"
 open="$(dk "$DOCKET_URL/entries?party=$(uri_escape "$ME")&open_only=true")"
+printf '%s\n' "$read_at" > "$HARNESS_STATE/read-at"
 # Mine to answer: I am the delegate, it is my move, and I am not waiting on a
 # question I have already asked. `whose_turn` is the register's own rule -- a
 # party that has just spoken is waiting, not stalling -- so it is read here

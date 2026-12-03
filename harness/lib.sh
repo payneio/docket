@@ -330,13 +330,15 @@ debug_dump() {  # <workspace> <name> <text>
 #: Returns 0 when it waited properly (event or sweep), 1 when the stream could
 #: not be followed at all. A caller that cannot reach the stream must fall back
 #: to sleeping, never to stopping.
-wait_for_work() {
+wait_for_work() {  # [since: ISO instant to replay moves from]
   local sweep="${HARNESS_SWEEP_SECONDS:-900}" me="" ev="" line data by opened=""
+  local url="$DOCKET_URL/stream"
+  [ -n "${1:-}" ] && url="$url?since=$(uri_escape "$1")"
   [ -z "$DOCKET_KEY" ] && DOCKET_KEY="$(docket_credential)"
 
   exec 3< <(curl -sN --max-time "$sweep" \
               -H @<(bearer "$DOCKET_KEY") \
-              -H 'Accept: text/event-stream' "$DOCKET_URL/stream" 2>/dev/null)
+              -H 'Accept: text/event-stream' "$url" 2>/dev/null)
   local pid=$!
 
   while IFS= read -r line <&3; do
