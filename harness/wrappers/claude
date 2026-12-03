@@ -67,7 +67,7 @@ cd "$WS" || { failed_result "cannot enter $WS"; exit 0; }
 # the prompt to the register as the agent's report. Stderr is left to flow to the
 # wrapper's own stderr, which the runner already keeps in the run log.
 OUT="$(claude "${ARGS[@]}")"; RC=$?
-if [ $RC -ne 0 ] && [ -s "$SESSION_FILE" ]; then
+if [ $RC -ne 0 ] && [ -s "$SESSION_FILE" ] && ! claude_ran "$OUT"; then
   echo "resume failed ($RC); starting a fresh session" >&2
   rm -f "$SESSION_FILE"
   FRESH=(); for a in "${ARGS[@]}"; do [ "$a" = "--resume" ] && break; FRESH+=("$a"); done
@@ -85,6 +85,7 @@ SID="$(envelope | jq -r '.session_id // empty' 2>/dev/null)"
 [ -z "$SID" ] && SID="$(printf '%s' "$OUT" | jq -r 'if type=="array" then (.[]|.session_id?) else .session_id end' 2>/dev/null | grep -v '^null$' | head -1)"
 [ -n "$SID" ] && printf '%s' "$SID" > "$SESSION_FILE"
 
+out_of_turns_result "$OUT" && exit 0
 if [ $RC -ne 0 ]; then
   failed_result "claude exited $RC"; exit 0
 fi

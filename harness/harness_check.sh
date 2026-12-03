@@ -328,6 +328,29 @@ HARNESS_ECHO_OUTCOME=delivered ./harness/runner >/dev/null 2>&1
 HARNESS_ECHO_OUTCOME=delivered ./harness/runner >/dev/null 2>&1
 [ "$(moves $E6)" = "offer,accept,deliver,update,update" ] && ok "and does not answer twice" || bad "moves: $(moves $E6)"
 
+echo "== work I handed on that comes back unfinished is answered"
+asagent(){ curl -s -X POST "$D$1" -H "Authorization: Bearer $CRED" -H 'Content-Type: application/json' -d "$2"; }
+F1=$(asagent /entries "{\"subject\":\"test:mark:task:handed\",\"delegate\":\"$DOCKET_OWNER_PARTY\",\"terms\":\"build it\"}" | jq -r .id)
+HARNESS_ECHO_OUTCOME=progressed ./harness/runner >/dev/null 2>&1
+[ "$(moves $F1)" = "offer" ] && ok "left alone while the delegate has it" || bad "moves: $(moves $F1)"
+curl -s -o /dev/null -X POST $D/entries/$F1/moves -H "$A" -H 'Content-Type: application/json' \
+  -d '{"move":"update","note":"ran out of turns"}'
+HARNESS_ECHO_OUTCOME=progressed ./harness/runner >/dev/null 2>&1
+[ "$(moves $F1)" = "offer,update,update" ] \
+  && [ "$(curl -s "$D/entries/$F1" -H "$A" | jq -r '.moves|last|.by')" = "$AGENT" ] \
+  && ok "answered the delegate, handing it back" || bad "moves: $(moves $F1)"
+HARNESS_ECHO_OUTCOME=progressed ./harness/runner >/dev/null 2>&1
+[ "$(moves $F1)" = "offer,update,update" ] && ok "and does not answer twice" || bad "moves: $(moves $F1)"
+curl -s -o /dev/null -X POST $D/entries/$F1/moves -H "$A" -H 'Content-Type: application/json' \
+  -d '{"move":"update","note":"still stuck"}'
+HARNESS_ECHO_OUTCOME=declined ./harness/runner >/dev/null 2>&1
+[ "$(state $F1)" = "withdrawn" ] && ok "a declined answer withdraws it" || bad "state: $(state $F1)"
+F2=$(asagent /entries "{\"subject\":\"test:mark:task:capped\",\"delegate\":\"$DOCKET_OWNER_PARTY\"}" | jq -r .id)
+curl -s -o /dev/null -X POST $D/entries/$F2/moves -H "$A" -H 'Content-Type: application/json' \
+  -d '{"move":"update","note":"failed"}'
+HARNESS_FOLLOWUP_LIMIT=1 HARNESS_ECHO_OUTCOME=progressed ./harness/runner >/dev/null 2>&1
+[ "$(moves $F2)" = "offer,update" ] && ok "stops answering at the cap" || bad "moves: $(moves $F2)"
+
 kill $SRV 2>/dev/null; wait $SRV 2>/dev/null
 uv run python -c "
 import asyncio

@@ -173,7 +173,8 @@ execution_request() {  # <entry-json> <workspace> <me>
     moves: [$e.moves[] | {seq, at, by, move, note}],
     workspace: $ws,
     me: $me
-  } + (if $e.answer then {answer: $e.answer} else {} end)'
+  } + (if $e.answer then {answer: $e.answer} else {} end)
+    + (if $e.followup then {followup: true} else {} end)'
 }
 
 #: A serviceable prompt built from the request, for wrappers with nothing better.
@@ -182,7 +183,10 @@ execution_request() {  # <entry-json> <workspace> <me>
 #: string that assumed every assistant had the same tools.
 default_prompt() {  # <request-json>
   printf '%s' "$1" | jq -r '
-    "You have taken on the following, and are accountable for it.\n\n"
+    (if .followup then
+       "You asked for the following, and " + .entry.delegate + " took it on.\n"
+       + "They have reported back without finishing it (the last move below).\n\n"
+     else "You have taken on the following, and are accountable for it.\n\n" end)
     + "  What is owed: " + (.entry.subject_label // .entry.subject) + "\n"
     + (if .entry.terms then "  Specifically:  " + .entry.terms + "\n" else "" end)
     + "  Reference:     " + .entry.subject + "\n"
@@ -205,6 +209,12 @@ default_prompt() {  # <request-json>
         + "redo the work unless they ask; if it needs more, say that, and they can\n"
         + "return it.\n\n"
       else "" end)
+    + (if .followup then
+        "Do not do the work yourself. Decide what they need from you to finish:\n"
+        + "guidance, an answer, a narrower scope. Say it in your note; it goes to\n"
+        + "them and hands the work back. If it should not go on, declare the\n"
+        + "outcome `declined`, and it is withdrawn.\n\n"
+      else "" end)
     + "Do what you can now, in the working directory. Stop when you reach a\n"
     + "stable point rather than looping. If you need a decision from somebody,\n"
     + "say so plainly instead of guessing."'
@@ -223,6 +233,29 @@ result_of() {
 #: A well-formed refusal, so a wrapper that dies mid-run still says something the
 #: register can hold. Silence is the failure the whole design is arranged against.
 failed_result() { jq -nc --arg n "$1" '{outcome:"failed", note:$n}'; }
+
+#: Claude Code's result envelope, out of `--output-format json` -- an array of
+#: events in current versions, a single object in older ones.
+claude_envelope() {  # <stdout>
+  printf '%s' "$1" | jq -c 'if type=="array" then (.[] | select(.type=="result")) else . end' \
+    2>/dev/null | tail -1
+}
+
+#: Whether claude ran at all. A run that hit its turn budget exits non-zero but
+#: still ends in a result; only a run with no result failed to start (a session
+#: that would not resume, say). Treating the first as the second threw away a
+#: resumable session and spent a whole new budget starting over.
+claude_ran() { [ -n "$(claude_envelope "$1")" ]; }
+
+#: A run that ran out of turns made progress and stopped; it did not fail. The
+#: session file is kept, so the next pass resumes where this one stopped.
+out_of_turns_result() {  # <stdout> -> result, or nothing if it did not run out
+  local env
+  env="$(claude_envelope "$1")"
+  [ "$(printf '%s' "$env" | jq -r '.subtype // empty')" = "error_max_turns" ] || return 1
+  jq -nc --arg t "$(printf '%s' "$env" | jq -r '.num_turns // "its"')" '{outcome:"progressed",
+    note:("Ran out of turns (" + $t + ") before finishing. The work so far is in the workspace, and the session resumes on the next pass.")}'
+}
 
 #: An outcome left by the `report_outcome` tool.
 #:

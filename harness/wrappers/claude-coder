@@ -100,7 +100,7 @@ ARGS+=(--allowedTools "$ALLOWED")
 
 cd "$WS" || { failed_result "cannot enter $WS"; exit 0; }
 OUT="$(claude "${ARGS[@]}")"; RC=$?
-if [ $RC -ne 0 ] && [ -s "$SESSION_FILE" ]; then
+if [ $RC -ne 0 ] && [ -s "$SESSION_FILE" ] && ! claude_ran "$OUT"; then
   echo "resume failed ($RC); starting a fresh session" >&2
   rm -f "$SESSION_FILE"
   FRESH=(); for a in "${ARGS[@]}"; do [ "$a" = "--resume" ] && break; FRESH+=("$a"); done
@@ -112,6 +112,7 @@ debug_dump "$WS" "stdout" "$OUT"
 envelope() { printf '%s' "$OUT" | jq -c 'if type=="array" then (.[] | select(.type=="result")) else . end' 2>/dev/null | tail -1; }
 SID="$(envelope | jq -r '.session_id // empty' 2>/dev/null)"
 [ -n "$SID" ] && printf '%s' "$SID" > "$SESSION_FILE"
+out_of_turns_result "$OUT" && exit 0
 [ $RC -ne 0 ] && { failed_result "claude exited $RC"; exit 0; }
 
 REPLY="$(envelope | jq -r '.result // empty' 2>/dev/null)"

@@ -215,7 +215,8 @@ execution_request() {  # <entry-json> <workspace> <me>
     moves: [$e.moves[] | {seq, at, by, move, note}],
     workspace: $ws,
     me: $me
-  } + (if $e.answer then {answer: $e.answer} else {} end)'
+  } + (if $e.answer then {answer: $e.answer} else {} end)
+    + (if $e.followup then {followup: true} else {} end)'
 }
 
 #: A serviceable prompt built from the request, for wrappers with nothing better.
@@ -224,7 +225,10 @@ execution_request() {  # <entry-json> <workspace> <me>
 #: string that assumed every assistant had the same tools.
 default_prompt() {  # <request-json>
   printf '%s' "$1" | jq -r '
-    "You have taken on the following, and are accountable for it.\n\n"
+    (if .followup then
+       "You asked for the following, and " + .entry.delegate + " took it on.\n"
+       + "They have reported back without finishing it (the last move below).\n\n"
+     else "You have taken on the following, and are accountable for it.\n\n" end)
     + "  What is owed: " + (.entry.subject_label // .entry.subject) + "\n"
     + (if .entry.terms then "  Specifically:  " + .entry.terms + "\n" else "" end)
     + "  Reference:     " + .entry.subject + "\n"
@@ -247,6 +251,12 @@ default_prompt() {  # <request-json>
         + "redo the work unless they ask; if it needs more, say that, and they can\n"
         + "return it.\n\n"
       else "" end)
+    + (if .followup then
+        "Do not do the work yourself. Decide what they need from you to finish:\n"
+        + "guidance, an answer, a narrower scope. Say it in your note; it goes to\n"
+        + "them and hands the work back. If it should not go on, declare the\n"
+        + "outcome `declined`, and it is withdrawn.\n\n"
+      else "" end)
     + "Do what you can now, in the working directory. Stop when you reach a\n"
     + "stable point rather than looping. If you need a decision from somebody,\n"
     + "say so plainly instead of guessing."'
@@ -265,6 +275,29 @@ result_of() {
 #: A well-formed refusal, so a wrapper that dies mid-run still says something the
 #: register can hold. Silence is the failure the whole design is arranged against.
 failed_result() { jq -nc --arg n "$1" '{outcome:"failed", note:$n}'; }
+
+#: Claude Code's result envelope, out of `--output-format json` -- an array of
+#: events in current versions, a single object in older ones.
+claude_envelope() {  # <stdout>
+  printf '%s' "$1" | jq -c 'if type=="array" then (.[] | select(.type=="result")) else . end' \
+    2>/dev/null | tail -1
+}
+
+#: Whether claude ran at all. A run that hit its turn budget exits non-zero but
+#: still ends in a result; only a run with no result failed to start (a session
+#: that would not resume, say). Treating the first as the second threw away a
+#: resumable session and spent a whole new budget starting over.
+claude_ran() { [ -n "$(claude_envelope "$1")" ]; }
+
+#: A run that ran out of turns made progress and stopped; it did not fail. The
+#: session file is kept, so the next pass resumes where this one stopped.
+out_of_turns_result() {  # <stdout> -> result, or nothing if it did not run out
+  local env
+  env="$(claude_envelope "$1")"
+  [ "$(printf '%s' "$env" | jq -r '.subtype // empty')" = "error_max_turns" ] || return 1
+  jq -nc --arg t "$(printf '%s' "$env" | jq -r '.num_turns // "its"')" '{outcome:"progressed",
+    note:("Ran out of turns (" + $t + ") before finishing. The work so far is in the workspace, and the session resumes on the next pass.")}'
+}
 
 #: An outcome left by the `report_outcome` tool.
 #:
@@ -572,6 +605,24 @@ done < <(printf '%s' "$open" | jq -c '.[]
   | select((.whose_turn == "delegate" and (.is_blocked | not)) | not)')
 todo="$(jq -c -n --argjson t "$todo" --argjson r "$resumed" '$t + $r')"
 
+# Work I handed on that came back without being delivered: the delegate reported
+# failing, or stopping part-way, and by the register's turn rule it is now mine
+# to answer. Nothing else here looked at it, so it sat with each side waiting on
+# the other. Not my own questions (the resume above handles those), and capped by
+# the register's count of updates since the last real move, so two agents cannot
+# pass a doomed piece of work back and forth for ever.
+asked="$(printf '%s' "$open" | jq -c '[.[] | select(.your_role == "delegate") | .blocked_on // empty]')"
+followups="$(printf '%s' "$open" | jq -c --argjson asked "$asked" \
+  --argjson cap "${HARNESS_FOLLOWUP_LIMIT:-6}" '[.[]
+  | select(.your_role == "requester")
+  | select(.whose_turn == "requester")
+  | select(.state == "offered" or .state == "accepted")
+  | select(.id as $id | $asked | index($id) | not)
+  | select((.moves | last) as $m | $m.move == "update" and $m.by == .delegate)
+  | select((.updates_since_progress // 0) < $cap)
+  | . + {followup: true}]')"
+todo="$(jq -c -n --argjson t "$todo" --argjson f "$followups" '$t + $f')"
+
 # Questions answered after the work they were for had already ended. There is
 # nothing left to take the answer back to, so the only thing left is to close
 # them: otherwise they sit at `delivered` with me on the hook to settle. Only
@@ -618,6 +669,7 @@ while read -r entry; do
   links="$(answering "$entry" "$ME")"
   subject="$(printf '%s' "$entry" | jq -r '.subject')"
   state="$(printf '%s' "$entry" | jq -r '.state')"
+  followup="$(printf '%s' "$entry" | jq -r '.followup // false')"
 
   ws="$HARNESS_WORKSPACES/$(workspace_slug "$subject")"
   mkdir -p "$ws/.harness" || { log "$NAME cannot make $ws"; continue; }
@@ -679,38 +731,51 @@ while read -r entry; do
 
   # Accepting is a promise, so it is made here and only because the wrapper
   # chose to work -- never in advance of it looking.
-  if [ "$state" = "offered" ] && [ "$outcome" != "declined" ] && [ "$outcome" != "failed" ]; then
-    move "$eid" accept "picked up by $NAME" >/dev/null
-  fi
+  if [ "$followup" = "true" ]; then
+    # I asked for this; I am not doing it. My answer goes back to the delegate
+    # and makes it their turn again, or, if it should not go on, withdraws it.
+    case "$outcome" in
+      declined)
+        move "$eid" withdraw "${note:-withdrawn}" >/dev/null
+        log "$NAME withdrew ${eid:0:8}" ;;
+      *)
+        move "$eid" update "${note:-$outcome}" >/dev/null
+        log "$NAME ${eid:0:8} answered its delegate" ;;
+    esac
+  else
+    if [ "$state" = "offered" ] && [ "$outcome" != "declined" ] && [ "$outcome" != "failed" ]; then
+      move "$eid" accept "picked up by $NAME" >/dev/null
+    fi
 
-  # Delivered and written to: the one move a delegate has here is to answer.
-  # Declining or delivering again would be refused; a question still opens.
-  if [ "$state" = "delivered" ] && [ "$outcome" != "blocked" ]; then
-    outcome="answered"
-  fi
+    # Delivered and written to: the one move a delegate has here is to answer.
+    # Declining or delivering again would be refused; a question still opens.
+    if [ "$state" = "delivered" ] && [ "$outcome" != "blocked" ]; then
+      outcome="answered"
+    fi
 
-  case "$outcome" in
-    declined)
-      move "$eid" decline "${note:-declined}" >/dev/null
-      log "$NAME declined ${eid:0:8}" ;;
-    delivered)
-      move "$eid" deliver "${note:-delivered}" >/dev/null
-      log "$NAME delivered ${eid:0:8}" ;;
-    blocked)
-      qid=""
-      [ -n "$question" ] && qid="$(ask "$entry" "$question")"
-      if [ -n "$qid" ]; then
-        move "$eid" update "${note:-blocked}" "$(jq -n --arg b "$qid" '{blocked_on:$b}')" >/dev/null
-        log "$NAME ${eid:0:8} blocked; asked the requester"
-      else
-        # Say it anyway. A blocker recorded badly beats one recorded nowhere.
-        move "$eid" update "${note:-blocked}${question:+ — needs: $question}" >/dev/null
-        log "$NAME ${eid:0:8} blocked; no question opened"
-      fi ;;
-    progressed|failed|*)
-      move "$eid" update "${note:-$outcome}" >/dev/null
-      log "$NAME ${eid:0:8} $outcome — left $state, reported" ;;
-  esac
+    case "$outcome" in
+      declined)
+        move "$eid" decline "${note:-declined}" >/dev/null
+        log "$NAME declined ${eid:0:8}" ;;
+      delivered)
+        move "$eid" deliver "${note:-delivered}" >/dev/null
+        log "$NAME delivered ${eid:0:8}" ;;
+      blocked)
+        qid=""
+        [ -n "$question" ] && qid="$(ask "$entry" "$question")"
+        if [ -n "$qid" ]; then
+          move "$eid" update "${note:-blocked}" "$(jq -n --arg b "$qid" '{blocked_on:$b}')" >/dev/null
+          log "$NAME ${eid:0:8} blocked; asked the requester"
+        else
+          # Say it anyway. A blocker recorded badly beats one recorded nowhere.
+          move "$eid" update "${note:-blocked}${question:+ — needs: $question}" >/dev/null
+          log "$NAME ${eid:0:8} blocked; no question opened"
+        fi ;;
+      progressed|failed|*)
+        move "$eid" update "${note:-$outcome}" >/dev/null
+        log "$NAME ${eid:0:8} $outcome — left $state, reported" ;;
+    esac
+  fi
   span harness.entry "$entry_span" "$HARNESS_PASS_SPAN" "$entry_start" "$(now_ns)" \
     "$([ "$outcome" = failed ] && echo error || echo ok)" \
     "$(jq -nc --arg e "$eid" --arg s "$state" --arg o "$outcome" \
@@ -1300,7 +1365,7 @@ cd "$WS" || { failed_result "cannot enter $WS"; exit 0; }
 # the prompt to the register as the agent's report. Stderr is left to flow to the
 # wrapper's own stderr, which the runner already keeps in the run log.
 OUT="$(claude "${ARGS[@]}")"; RC=$?
-if [ $RC -ne 0 ] && [ -s "$SESSION_FILE" ]; then
+if [ $RC -ne 0 ] && [ -s "$SESSION_FILE" ] && ! claude_ran "$OUT"; then
   echo "resume failed ($RC); starting a fresh session" >&2
   rm -f "$SESSION_FILE"
   FRESH=(); for a in "${ARGS[@]}"; do [ "$a" = "--resume" ] && break; FRESH+=("$a"); done
@@ -1318,6 +1383,7 @@ SID="$(envelope | jq -r '.session_id // empty' 2>/dev/null)"
 [ -z "$SID" ] && SID="$(printf '%s' "$OUT" | jq -r 'if type=="array" then (.[]|.session_id?) else .session_id end' 2>/dev/null | grep -v '^null$' | head -1)"
 [ -n "$SID" ] && printf '%s' "$SID" > "$SESSION_FILE"
 
+out_of_turns_result "$OUT" && exit 0
 if [ $RC -ne 0 ]; then
   failed_result "claude exited $RC"; exit 0
 fi
@@ -1466,7 +1532,7 @@ ARGS+=(--allowedTools "$ALLOWED")
 
 cd "$WS" || { failed_result "cannot enter $WS"; exit 0; }
 OUT="$(claude "${ARGS[@]}")"; RC=$?
-if [ $RC -ne 0 ] && [ -s "$SESSION_FILE" ]; then
+if [ $RC -ne 0 ] && [ -s "$SESSION_FILE" ] && ! claude_ran "$OUT"; then
   echo "resume failed ($RC); starting a fresh session" >&2
   rm -f "$SESSION_FILE"
   FRESH=(); for a in "${ARGS[@]}"; do [ "$a" = "--resume" ] && break; FRESH+=("$a"); done
@@ -1478,6 +1544,7 @@ debug_dump "$WS" "stdout" "$OUT"
 envelope() { printf '%s' "$OUT" | jq -c 'if type=="array" then (.[] | select(.type=="result")) else . end' 2>/dev/null | tail -1; }
 SID="$(envelope | jq -r '.session_id // empty' 2>/dev/null)"
 [ -n "$SID" ] && printf '%s' "$SID" > "$SESSION_FILE"
+out_of_turns_result "$OUT" && exit 0
 [ $RC -ne 0 ] && { failed_result "claude exited $RC"; exit 0; }
 
 REPLY="$(envelope | jq -r '.result // empty' 2>/dev/null)"
