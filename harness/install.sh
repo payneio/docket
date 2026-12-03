@@ -240,6 +240,13 @@ default_prompt() {  # <request-json>
            else "No answer is coming: the question was " + .answer.state
                 + (if .answer.reply then " — " + .answer.reply else "" end) + "\n\n" end)
       else "" end)
+    + (if .entry.state == "delivered" then
+        "You have already delivered this. The requester has written to you since\n"
+        + "(the last move above) without returning it. Answer them: check what they\n"
+        + "raise, correct the record if they are right, and say so plainly. Do not\n"
+        + "redo the work unless they ask; if it needs more, say that, and they can\n"
+        + "return it.\n\n"
+      else "" end)
     + "Do what you can now, in the working directory. Stop when you reach a\n"
     + "stable point rather than looping. If you need a decision from somebody,\n"
     + "say so plainly instead of guessing."'
@@ -495,11 +502,16 @@ printf '%s\n' "$read_at" > "$HARNESS_STATE/read-at"
 # question I have already asked. `whose_turn` is the register's own rule -- a
 # party that has just spoken is waiting, not stalling -- so it is read here
 # rather than re-derived, which is how the two came to disagree before.
+#
+# `delivered` counts too. After a delivery it is the requester's turn, so it is
+# only ever mine again when they have written to me without returning it -- a
+# question about what I delivered, or a correction. Ignoring that left the note
+# unread forever: nothing else would ever hand the entry back.
 todo="$(printf '%s' "$open" | jq -c '[.[]
   | select(.your_role == "delegate")
   | select(.whose_turn == "delegate")
   | select(.is_blocked | not)
-  | select(.state == "offered" or .state == "accepted")]')"
+  | select(.state == "offered" or .state == "accepted" or .state == "delivered")]')"
 
 move() {  # <entry-id> <move> [note] [extra-json]
   local extra body
@@ -669,6 +681,12 @@ while read -r entry; do
   # chose to work -- never in advance of it looking.
   if [ "$state" = "offered" ] && [ "$outcome" != "declined" ] && [ "$outcome" != "failed" ]; then
     move "$eid" accept "picked up by $NAME" >/dev/null
+  fi
+
+  # Delivered and written to: the one move a delegate has here is to answer.
+  # Declining or delivering again would be refused; a question still opens.
+  if [ "$state" = "delivered" ] && [ "$outcome" != "blocked" ]; then
+    outcome="answered"
   fi
 
   case "$outcome" in

@@ -83,11 +83,16 @@ printf '%s\n' "$read_at" > "$HARNESS_STATE/read-at"
 # question I have already asked. `whose_turn` is the register's own rule -- a
 # party that has just spoken is waiting, not stalling -- so it is read here
 # rather than re-derived, which is how the two came to disagree before.
+#
+# `delivered` counts too. After a delivery it is the requester's turn, so it is
+# only ever mine again when they have written to me without returning it -- a
+# question about what I delivered, or a correction. Ignoring that left the note
+# unread forever: nothing else would ever hand the entry back.
 todo="$(printf '%s' "$open" | jq -c '[.[]
   | select(.your_role == "delegate")
   | select(.whose_turn == "delegate")
   | select(.is_blocked | not)
-  | select(.state == "offered" or .state == "accepted")]')"
+  | select(.state == "offered" or .state == "accepted" or .state == "delivered")]')"
 
 move() {  # <entry-id> <move> [note] [extra-json]
   local extra body
@@ -257,6 +262,12 @@ while read -r entry; do
   # chose to work -- never in advance of it looking.
   if [ "$state" = "offered" ] && [ "$outcome" != "declined" ] && [ "$outcome" != "failed" ]; then
     move "$eid" accept "picked up by $NAME" >/dev/null
+  fi
+
+  # Delivered and written to: the one move a delegate has here is to answer.
+  # Declining or delivering again would be refused; a question still opens.
+  if [ "$state" = "delivered" ] && [ "$outcome" != "blocked" ]; then
+    outcome="answered"
   fi
 
   case "$outcome" in

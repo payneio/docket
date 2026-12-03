@@ -317,6 +317,17 @@ E6=$(offer six "really done")
 HARNESS_ECHO_OUTCOME=delivered ./harness/runner >/dev/null 2>&1
 [ "$(state $E6)" = "delivered" ] && ok "delivered" || bad "state: $(state $E6)"
 
+echo "== a note on a delivered entry is answered, not ignored"
+HARNESS_ECHO_OUTCOME=delivered ./harness/runner >/dev/null 2>&1
+[ "$(moves $E6)" = "offer,accept,deliver" ] && ok "left alone while it is the requester's turn" || bad "moves: $(moves $E6)"
+curl -s -o /dev/null -X POST $D/entries/$E6/moves -H "$A" -H 'Content-Type: application/json' \
+  -d '{"move":"update","note":"where did you push it?"}'
+HARNESS_ECHO_OUTCOME=delivered ./harness/runner >/dev/null 2>&1
+[ "$(moves $E6)" = "offer,accept,deliver,update,update" ] && [ "$(state $E6)" = "delivered" ] \
+  && ok "answered with an update, still delivered" || bad "moves: $(moves $E6), state: $(state $E6)"
+HARNESS_ECHO_OUTCOME=delivered ./harness/runner >/dev/null 2>&1
+[ "$(moves $E6)" = "offer,accept,deliver,update,update" ] && ok "and does not answer twice" || bad "moves: $(moves $E6)"
+
 kill $SRV 2>/dev/null; wait $SRV 2>/dev/null
 uv run python -c "
 import asyncio

@@ -198,6 +198,13 @@ default_prompt() {  # <request-json>
            else "No answer is coming: the question was " + .answer.state
                 + (if .answer.reply then " — " + .answer.reply else "" end) + "\n\n" end)
       else "" end)
+    + (if .entry.state == "delivered" then
+        "You have already delivered this. The requester has written to you since\n"
+        + "(the last move above) without returning it. Answer them: check what they\n"
+        + "raise, correct the record if they are right, and say so plainly. Do not\n"
+        + "redo the work unless they ask; if it needs more, say that, and they can\n"
+        + "return it.\n\n"
+      else "" end)
     + "Do what you can now, in the working directory. Stop when you reach a\n"
     + "stable point rather than looping. If you need a decision from somebody,\n"
     + "say so plainly instead of guessing."'
