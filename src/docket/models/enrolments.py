@@ -24,6 +24,7 @@ is not a credential.
 from datetime import datetime
 
 from sqlalchemy import DateTime, Integer, Text, func
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Mapped, mapped_column
 
 from docket.db.base import Base
@@ -38,6 +39,11 @@ class Enrolment(UUIDPrimaryKey, Base):
     #: Carried onto the credential when the ticket is spent, so the board can
     #: name the thing that enrolled without anybody typing it twice.
     label: Mapped[str | None] = mapped_column(Text)
+    #: Carried onto the credential, like `party`: whom it may act for, chosen
+    #: by the owner when the ticket is issued and never by whoever spends it.
+    acts_for: Mapped[list[str]] = mapped_column(
+        ARRAY(Text), nullable=False, default=list, server_default="{}"
+    )
     token_hash: Mapped[str] = mapped_column(Text, nullable=False, unique=True, index=True)
 
     #: Null means never, which is allowed and is not the default. A ticket that

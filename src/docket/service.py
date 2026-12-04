@@ -228,6 +228,40 @@ async def _resolve_blocker(
     entry.blocked_on = blocked_on
 
 
+async def may_name_accountable(
+    session: AsyncSession, identity: Identity, accountable: str, subject: str
+) -> bool:
+    """Whether this caller may open an entry that commits ``accountable``.
+
+    Naming someone accountable is committing them, and it never moves again,
+    so it is not taken from the request on its say-so. Four ways it holds:
+
+    - it is the caller itself;
+    - the caller is the register's owner;
+    - the caller's credential was granted it — a deputy, acting for whoever
+      the owner said it may act for;
+    - the caller is handing on work it holds: it is the delegate on an open,
+      accepted entry about the same subject, and that entry's accountable is
+      the one named. Accountability stays where it started down a chain, and
+      this is the register's own record, not the caller's claim.
+    """
+    if accountable == identity.party or identity.is_operator:
+        return True
+    if accountable in identity.acts_for:
+        return True
+    held = await session.scalar(
+        select(Entry.id)
+        .where(
+            Entry.subject == subject,
+            Entry.delegate == identity.party,
+            Entry.accountable == accountable,
+            Entry.state == "accepted",
+        )
+        .limit(1)
+    )
+    return held is not None
+
+
 async def offer(session: AsyncSession, payload: OfferCreate, identity: Identity) -> Entry:
     """Ask someone to discharge something. The offer *is* the entry's creation."""
     if payload.delegate == identity.party:
@@ -236,6 +270,13 @@ async def offer(session: AsyncSession, payload: OfferCreate, identity: Identity)
         # assignments were Paul to Paul, which is what this being expressible
         # costs: a register full of rows that say nothing about anybody.
         raise Rejected("a self-offer is not an offer; that is an intention, not an assignment")
+    accountable = payload.accountable or identity.party
+    if not await may_name_accountable(session, identity, accountable, payload.subject):
+        raise Rejected(
+            f"{identity.party} may not name {accountable} accountable: that needs a grant"
+            " from the owner, or an entry about this subject you have accepted from them",
+            403,
+        )
     after = states.apply(None, "offer", "requester")  # the caller is the requester by definition
     entry = Entry(
         subject=payload.subject,
@@ -243,7 +284,7 @@ async def offer(session: AsyncSession, payload: OfferCreate, identity: Identity)
         label_as_of=datetime.now(UTC) if payload.subject_label else None,
         requester=identity.party,
         delegate=payload.delegate,
-        accountable=payload.accountable or identity.party,
+        accountable=accountable,
         state=after,
         terms=payload.terms,
         expected_by=payload.expected_by,

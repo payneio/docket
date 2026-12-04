@@ -59,6 +59,8 @@ class Identity:
     #: Reads past the two parties named on an entry. The register's owner, and
     #: nothing else. Explicit rather than derived — see the module note.
     is_operator: bool = False
+    #: Whom else this caller may name accountable: the credential's grant.
+    acts_for: frozenset[str] = frozenset()
 
 
 def _constant_time_eq(given: str, expected: str) -> bool:
@@ -86,7 +88,9 @@ async def identify_token(session: AsyncSession, presented: str, via: str) -> Ide
     now = datetime.now(UTC)
     if row.last_used_at is None or now - row.last_used_at > _LAST_USED_RESOLUTION:
         row.last_used_at = now
-    return Identity(party=row.party, via=via, credential_id=row.id)
+    return Identity(
+        party=row.party, via=via, credential_id=row.id, acts_for=frozenset(row.acts_for)
+    )
 
 
 async def resolve_identity(request: Request, session: AsyncSession) -> Identity | None:

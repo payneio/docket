@@ -105,6 +105,33 @@ Secrets are shown once and stored as a SHA-256 — not argon2, because 256 bits
 from the system's random source has nothing to slow down. Revoked, never deleted:
 `moves.via_credential` points back, so revoking one answers what it touched.
 
+### Acting for someone
+
+**Naming someone accountable commits them**, and accountable never moves, so
+`accountable` on an offer is not taken on the caller's say-so. It holds when it
+names the caller, when the caller is the owner, when the caller's credential
+was granted that party, or when the caller is handing on work it holds — the
+accepted delegate on an open entry about the same subject, with that
+accountable. Anything else is a 403.
+
+A grant is `acts_for` on a credential or a ticket, and only the owner sets it.
+It is how a deputy — an agent the principal has authorised to commit on their
+behalf — is told apart from an agent that merely says so (wild-life's S60;
+`domain.md` → *Acting for the principal*). Granting it is half of making a
+deputy; the other half is the wild-life credential with `role: deputy`, so do
+both in one sitting:
+
+```bash
+# docket: this credential may name Paul accountable
+curl -X PUT $D/credentials/<credential id>/acts_for -H "Authorization: Bearer $DOCKET_TOKEN" \
+     -d '{"acts_for":["wild-life:person:<principal uuid>"]}'
+# wild-life: the same agent acts for him there, recorded as itself
+curl -X POST $WL/admin/tokens -H "Authorization: Bearer $WILD_LIFE_TOKEN" \
+     -d '{"label":"cos (deputy)","person_id":"<agent person uuid>","role":"deputy"}'
+```
+
+Withdrawing a grant (`{"acts_for": []}`) touches no entry already opened under it.
+
 Docket used to identify local callers by unix uid over a socket, with the kernel
 vouching and no credential presented at all. That was the better answer where it
 applied, and it applied to three processes on one machine, needed accounts to

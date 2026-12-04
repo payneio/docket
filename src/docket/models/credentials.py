@@ -21,7 +21,7 @@ import uuid
 from datetime import datetime
 
 from sqlalchemy import DateTime, ForeignKey, Text, func
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import ARRAY, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from docket.db.base import Base
@@ -59,6 +59,13 @@ class Credential(UUIDPrimaryKey, Base):
     party: Mapped[str] = mapped_column(Text, nullable=False, index=True)
     #: For the board and the audit list. Which laptop, which assistant.
     label: Mapped[str | None] = mapped_column(Text)
+    #: The parties this may name as accountable when it opens an entry — whom
+    #: it acts *for*, beyond acting *as* `party`. Empty for nearly everything.
+    #: Set by the owner only: naming someone accountable commits them, and a
+    #: holder that could widen this would be granting itself authority.
+    acts_for: Mapped[list[str]] = mapped_column(
+        ARRAY(Text), nullable=False, default=list, server_default="{}"
+    )
     #: Unique, so a lookup is an index probe rather than a scan over every row.
     token_hash: Mapped[str] = mapped_column(Text, nullable=False, unique=True, index=True)
 

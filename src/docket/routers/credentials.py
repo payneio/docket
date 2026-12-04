@@ -37,6 +37,9 @@ class CredentialIn(BaseModel):
     #: Which assistant, which laptop. Only for reading a list of these later and
     #: knowing which one to revoke.
     label: str | None = None
+    #: Whom it may name accountable besides itself — a deputy's grant. Empty
+    #: unless you mean it: naming someone accountable commits them.
+    acts_for: list[str] = []
 
     @field_validator("party")
     @classmethod
@@ -45,11 +48,33 @@ class CredentialIn(BaseModel):
             raise ValueError(f"not a reference: {v!r} (expected e.g. wild-life:person:<uuid>)")
         return v
 
+    @field_validator("acts_for")
+    @classmethod
+    def _refs(cls, v: list[str]) -> list[str]:
+        return _grant(v)
+
+
+def _grant(parties: list[str]) -> list[str]:
+    for p in parties:
+        if not refs.is_ref(p):
+            raise ValueError(f"not a reference: {p!r} (expected e.g. wild-life:person:<uuid>)")
+    return sorted(set(parties))
+
+
+class GrantIn(BaseModel):
+    acts_for: list[str]
+
+    @field_validator("acts_for")
+    @classmethod
+    def _refs(cls, v: list[str]) -> list[str]:
+        return _grant(v)
+
 
 class CredentialOut(BaseModel):
     id: uuid.UUID
     party: str
     label: str | None
+    acts_for: list[str]
     #: **Shown once.** Only the hash is stored, so this cannot be recovered — a
     #: lost credential is replaced, never recalled.
     token: str
@@ -63,10 +88,17 @@ async def issue(
 ) -> CredentialOut:
     owner_only(identity)
     token = mint()
-    row = Credential(party=payload.party, label=payload.label, token_hash=digest(token))
+    row = Credential(
+        party=payload.party,
+        label=payload.label,
+        acts_for=payload.acts_for,
+        token_hash=digest(token),
+    )
     session.add(row)
     await session.flush()
-    return CredentialOut(id=row.id, party=row.party, label=row.label, token=token)
+    return CredentialOut(
+        id=row.id, party=row.party, label=row.label, acts_for=row.acts_for, token=token
+    )
 
 
 @router.get("")
@@ -86,12 +118,35 @@ async def listing(
         stmt = stmt.where(Credential.revoked_at.is_(None))
     return [
         {
-            "id": str(r.id), "party": r.party, "label": r.label,
+            "id": str(r.id), "party": r.party, "label": r.label, "acts_for": r.acts_for,
             "issued_at": r.issued_at, "last_used_at": r.last_used_at,
             "revoked_at": r.revoked_at,
         }
         for r in (await session.execute(stmt)).scalars()
     ]
+
+
+@router.put("/{credential_id}/acts_for")
+async def grant(
+    credential_id: uuid.UUID,
+    payload: GrantIn,
+    session: AsyncSession = Depends(get_session),
+    identity: Identity = Depends(current_identity),
+) -> dict:
+    """Say whom this credential may act for, replacing what it had.
+
+    Owner only, and the one way a grant changes after issue: granting and
+    withdrawing authority are acts made on purpose. Withdrawing touches
+    nothing already opened — those entries were opened under the grant, and
+    the moves still name the credential that made them.
+    """
+    owner_only(identity)
+    row = await session.get(Credential, credential_id)
+    if row is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Not found")
+    row.acts_for = payload.acts_for
+    await session.flush()
+    return {"id": str(row.id), "party": row.party, "acts_for": row.acts_for}
 
 
 @router.delete("/{credential_id}")

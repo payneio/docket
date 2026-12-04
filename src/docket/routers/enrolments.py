@@ -32,6 +32,8 @@ class EnrolmentIn(BaseModel):
     #: with extra steps.
     party: str
     label: str | None = None
+    #: Carried onto the credential: whom it may name accountable besides itself.
+    acts_for: list[str] = []
     #: Short by default. A ticket that outlives its provisioning run is a
     #: long-lived secret that nobody is thinking of as one.
     expires_in_hours: int | None = Field(default=24, ge=1, le=24 * 30)
@@ -43,6 +45,14 @@ class EnrolmentIn(BaseModel):
         if not refs.is_ref(v):
             raise ValueError(f"not a reference: {v!r} (expected e.g. wild-life:person:<uuid>)")
         return v
+
+    @field_validator("acts_for")
+    @classmethod
+    def _refs(cls, v: list[str]) -> list[str]:
+        for p in v:
+            if not refs.is_ref(p):
+                raise ValueError(f"not a reference: {p!r}")
+        return sorted(set(v))
 
 
 class EnrolmentOut(BaseModel):
@@ -75,6 +85,7 @@ async def create(
     row = Enrolment(
         party=payload.party,
         label=payload.label,
+        acts_for=payload.acts_for,
         token_hash=digest(token),
         expires_at=(
             datetime.now(UTC) + timedelta(hours=payload.expires_in_hours)
@@ -103,7 +114,7 @@ async def listing(
     )).scalars().all()
     return [
         {
-            "id": str(r.id), "party": r.party, "label": r.label,
+            "id": str(r.id), "party": r.party, "label": r.label, "acts_for": r.acts_for,
             "expires_at": r.expires_at, "max_uses": r.max_uses,
             "used_count": r.used_count, "revoked_at": r.revoked_at,
             "live": _why_not(r) is None,
@@ -186,6 +197,7 @@ async def enrol(
     credential = Credential(
         party=row.party,
         label=payload.label or row.label,
+        acts_for=list(row.acts_for),
         token_hash=digest(token),
         enrolment_id=row.id,
     )
