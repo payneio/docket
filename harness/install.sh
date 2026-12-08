@@ -1333,6 +1333,14 @@ SESSION_FILE="$STATE/session"
 PROMPT="$(default_prompt "$REQ")"
 ARGS=(-p "$PROMPT" --output-format json --permission-mode acceptEdits --max-turns "${CLAUDE_MAX_TURNS:-40}")
 [ -n "${CLAUDE_MODEL:-}" ] && ARGS+=(--model "$CLAUDE_MODEL")
+# A lean assistant for quick questions (a finance or research desk that answers
+# from MCP tools): Claude Code's own built-in tools and system prompt were ~30k
+# tokens a turn, most of a lookup's time (measured 2026-12-07: 5.7 s -> 3 s).
+# CLAUDE_TOOLS="" turns the built-ins off; CLAUDE_SYSTEM_PROMPT replaces the
+# default prompt; tool search off loads MCP tools up front, saving a turn.
+[ -n "${CLAUDE_TOOLS+x}" ] && ARGS+=(--tools "$CLAUDE_TOOLS")
+[ -n "${CLAUDE_SYSTEM_PROMPT:-}" ] && ARGS+=(--system-prompt "$CLAUDE_SYSTEM_PROMPT")
+export ENABLE_TOOL_SEARCH="${CLAUDE_TOOL_SEARCH:-${ENABLE_TOOL_SEARCH:-true}}"
 
 # The outcome tool, offered over MCP. An assistant asked to call a tool calls it
 # far more reliably than one asked to remember a file on its way out -- and an
