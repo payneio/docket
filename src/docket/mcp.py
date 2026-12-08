@@ -62,9 +62,16 @@ async def _forward_auth(request: httpx.Request) -> None:
 
 
 def build(app: FastAPI) -> FastMCP:
+    from docket.routers.entries import WAIT_MAX_SECONDS
+
     return FastMCP.from_fastapi(
         app=app,
         name="docket",
         route_maps=EXCLUDE,
-        httpx_client_kwargs={"event_hooks": {"request": [_forward_auth]}},
+        httpx_client_kwargs={
+            "event_hooks": {"request": [_forward_auth]},
+            # httpx's default 5 s would cut `docket_wait` off long before an
+            # answer arrives: room for the longest wait, and a little more.
+            "timeout": httpx.Timeout(10.0, read=WAIT_MAX_SECONDS + 10),
+        },
     )

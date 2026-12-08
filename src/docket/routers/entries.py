@@ -4,17 +4,20 @@ Nothing but HTTP happens here: what a move *means* is in ``docket.service``, so
 that the board and this router cannot come to disagree about it.
 """
 
+import asyncio
+import time
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from docket import service, states
+from docket import events, service, states
 from docket.auth import Identity, current_identity
-from docket.db.session import get_session
+from docket.db.session import AsyncSessionLocal, get_session
 from docket.models.entries import Entry
 from docket.schemas.entries import EntryRead, MoveCreate, OfferCreate
+from docket.states import STATES, TERMINAL
 
 router = APIRouter(prefix="/entries", tags=["entries"])
 
@@ -113,6 +116,62 @@ async def get_entry(
     if entry is None or not service.may_read(entry, identity):
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Not found")
     return service.read_entry(entry, identity.party, await service.open_blockers(session, [entry]))
+
+
+#: Longest a caller may wait in one request. Long enough for a quick delegated
+#: answer (a question an agent looks up and delivers), short enough that a caller
+#: notices a dead link and that no proxy idles the request out.
+WAIT_MAX_SECONDS = 120.0
+
+
+@router.get("/{entry_id}/wait", response_model=EntryRead, operation_id="docket_wait")
+async def wait_for_entry(
+    entry_id: uuid.UUID,
+    until: str = Query(
+        "delivered",
+        description="comma-separated states to wait for; any terminal state also ends the wait",
+    ),
+    timeout: float = Query(60.0, ge=0, le=WAIT_MAX_SECONDS),
+    identity: Identity = Depends(current_identity),
+) -> EntryRead:
+    """The entry, once it reaches one of `until` (or ends), or as it stands when
+    `timeout` seconds pass. Lets a requester ask and hear the answer in one turn,
+    instead of ending its turn and being woken by the delivery.
+
+    A read, like the stream it is built on: it routes nothing. It reads in short
+    sessions of its own and holds none while it waits, so a waiting caller costs
+    the register a queue and nothing else (the stream once held a transaction
+    for as long as a client stayed connected).
+    """
+    wanted = {s.strip() for s in until.split(",") if s.strip()} | set(TERMINAL)
+    bad = wanted - set(STATES)
+    if bad:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"unknown states: {sorted(bad)}")
+
+    async def read() -> EntryRead:
+        async with AsyncSessionLocal() as s:
+            entry = await s.get(Entry, entry_id)
+            if entry is None or not service.may_read(entry, identity):
+                raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Not found")
+            blockers = await service.open_blockers(s, [entry])
+            return service.read_entry(entry, identity.party, blockers)
+
+    # Subscribed before the first read, so a move between the two is queued
+    # rather than missed.
+    with events.broker.subscribe() as queue:
+        current = await read()
+        deadline = time.monotonic() + timeout
+        while current.state not in wanted:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                break
+            try:
+                event = await asyncio.wait_for(queue.get(), timeout=left)
+            except TimeoutError:
+                break
+            if event.entry_id == entry_id:
+                current = await read()
+    return current
 
 
 @router.post("/{entry_id}/moves", response_model=EntryRead, operation_id="docket_move")

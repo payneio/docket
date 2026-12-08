@@ -27,6 +27,7 @@ EXPECTED_TOOLS = {
     "docket_entries",   # GET    /entries
     "docket_entry",     # GET    /entries/{id}
     "docket_move",      # POST   /entries/{id}/moves
+    "docket_wait",      # GET    /entries/{id}/wait  (ask and hear the answer in one turn)
     "docket_me",        # GET    /me
 }
 
