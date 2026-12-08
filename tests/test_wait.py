@@ -64,3 +64,31 @@ async def test_strangers_get_404_and_bad_states_422(owner, agent):
         r = await stranger.get(f"/entries/{eid}/wait", params={"timeout": 0})
         assert r.status_code == 404
     assert (await owner.get(f"/entries/{eid}/wait", params={"until": "done"})).status_code == 422
+
+
+async def test_an_offer_can_wait_for_its_answer(owner, agent):
+    """One call: ask, and hear the answer. The delegate must see the offer while
+    the asker is still waiting, so the offer lands before the wait begins."""
+
+    async def answerer() -> None:
+        for _ in range(50):
+            await asyncio.sleep(0.05)
+            r = await agent.get("/entries", params={"party": AGENT, "open_only": True})
+            mine = [e for e in r.json() if e["state"] == "offered"]
+            if mine:
+                eid = mine[0]["id"]
+                await agent.post(f"/entries/{eid}/moves", json={"move": "accept"})
+                await agent.post(f"/entries/{eid}/moves", json={"move": "deliver", "note": "391"})
+                return
+
+    task = asyncio.create_task(answerer())
+    t = time.monotonic()
+    r = await owner.post(
+        "/entries", params={"wait_seconds": 10},
+        json={"subject": subject(), "delegate": AGENT, "terms": "17 x 23?"},
+    )
+    await task
+    assert r.status_code == 201
+    e = r.json()
+    assert e["state"] == "delivered" and e["moves"][-1]["note"] == "391"
+    assert time.monotonic() - t < 5

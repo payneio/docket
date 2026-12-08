@@ -5,6 +5,7 @@ that the board and this router cannot come to disagree about it.
 """
 
 import asyncio
+import contextlib
 import time
 import uuid
 
@@ -21,6 +22,11 @@ from docket.states import STATES, TERMINAL
 
 router = APIRouter(prefix="/entries", tags=["entries"])
 
+#: Longest a caller may wait in one request. Long enough for a quick delegated
+#: answer (a question an agent looks up and delivers), short enough that a caller
+#: notices a dead link and that no proxy idles the request out.
+WAIT_MAX_SECONDS = 120.0
+
 
 def _http(exc: service.Rejected) -> HTTPException:
     return HTTPException(exc.status_code, detail=exc.detail)
@@ -32,15 +38,33 @@ def _http(exc: service.Rejected) -> HTTPException:
 )
 async def offer(
     payload: OfferCreate,
+    wait_seconds: float = Query(
+        0, ge=0, le=WAIT_MAX_SECONDS,
+        description="wait up to this long for the delegate to deliver (or end it), and "
+        "return the entry as it then stands: ask a quick question and hear the "
+        "answer in one call",
+    ),
     session: AsyncSession = Depends(get_session),
     identity: Identity = Depends(current_identity),
 ) -> EntryRead:
     """Ask someone to discharge something. The offer *is* the entry's creation."""
-    try:
-        entry = await service.offer(session, payload, identity)
-    except service.Rejected as exc:
-        raise _http(exc) from None
-    return service.read_entry(entry, identity.party)
+    if not wait_seconds:
+        try:
+            entry = await service.offer(session, payload, identity)
+        except service.Rejected as exc:
+            raise _http(exc) from None
+        return service.read_entry(entry, identity.party)
+    with events.broker.subscribe() as queue:
+        try:
+            entry = await service.offer(session, payload, identity)
+        except service.Rejected as exc:
+            raise _http(exc) from None
+        # The delegate can't answer an offer that hasn't landed, and the session
+        # dependency would only commit (and announce it) after we return: land
+        # it now. The dependency's own commit then has nothing left to do.
+        await session.commit()
+        events.publish_staged(session)
+        return await _wait(entry.id, _wanted("delivered"), wait_seconds, identity, queue)
 
 
 @router.get("", response_model=list[EntryRead], operation_id="docket_entries")
@@ -118,10 +142,50 @@ async def get_entry(
     return service.read_entry(entry, identity.party, await service.open_blockers(session, [entry]))
 
 
-#: Longest a caller may wait in one request. Long enough for a quick delegated
-#: answer (a question an agent looks up and delivers), short enough that a caller
-#: notices a dead link and that no proxy idles the request out.
-WAIT_MAX_SECONDS = 120.0
+def _wanted(until: str) -> set[str]:
+    wanted = {s.strip() for s in until.split(",") if s.strip()} | set(TERMINAL)
+    bad = wanted - set(STATES)
+    if bad:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"unknown states: {sorted(bad)}")
+    return wanted
+
+
+async def _read(entry_id: uuid.UUID, identity: Identity) -> EntryRead:
+    async with AsyncSessionLocal() as s:
+        entry = await s.get(Entry, entry_id)
+        if entry is None or not service.may_read(entry, identity):
+            raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Not found")
+        blockers = await service.open_blockers(s, [entry])
+        return service.read_entry(entry, identity.party, blockers)
+
+
+async def _wait(
+    entry_id: uuid.UUID,
+    wanted: set[str],
+    timeout: float,
+    identity: Identity,
+    queue: asyncio.Queue[events.Event] | None = None,
+) -> EntryRead:
+    """The entry once it reaches a wanted state, or as it stands at the deadline.
+    Reads in short sessions of its own and holds none while it waits."""
+    with contextlib.ExitStack() as stack:
+        if queue is None:
+            # Subscribed before the first read, so a move between the two is
+            # queued rather than missed.
+            queue = stack.enter_context(events.broker.subscribe())
+        current = await _read(entry_id, identity)
+        deadline = time.monotonic() + timeout
+        while current.state not in wanted:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                break
+            try:
+                event = await asyncio.wait_for(queue.get(), timeout=left)
+            except TimeoutError:
+                break
+            if event.entry_id == entry_id:
+                current = await _read(entry_id, identity)
+        return current
 
 
 @router.get("/{entry_id}/wait", response_model=EntryRead, operation_id="docket_wait")
@@ -143,35 +207,7 @@ async def wait_for_entry(
     the register a queue and nothing else (the stream once held a transaction
     for as long as a client stayed connected).
     """
-    wanted = {s.strip() for s in until.split(",") if s.strip()} | set(TERMINAL)
-    bad = wanted - set(STATES)
-    if bad:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"unknown states: {sorted(bad)}")
-
-    async def read() -> EntryRead:
-        async with AsyncSessionLocal() as s:
-            entry = await s.get(Entry, entry_id)
-            if entry is None or not service.may_read(entry, identity):
-                raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Not found")
-            blockers = await service.open_blockers(s, [entry])
-            return service.read_entry(entry, identity.party, blockers)
-
-    # Subscribed before the first read, so a move between the two is queued
-    # rather than missed.
-    with events.broker.subscribe() as queue:
-        current = await read()
-        deadline = time.monotonic() + timeout
-        while current.state not in wanted:
-            left = deadline - time.monotonic()
-            if left <= 0:
-                break
-            try:
-                event = await asyncio.wait_for(queue.get(), timeout=left)
-            except TimeoutError:
-                break
-            if event.entry_id == entry_id:
-                current = await read()
-    return current
+    return await _wait(entry_id, _wanted(until), timeout, identity)
 
 
 @router.post("/{entry_id}/moves", response_model=EntryRead, operation_id="docket_move")

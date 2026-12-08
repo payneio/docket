@@ -224,7 +224,9 @@ execution_request() {  # <entry-json> <workspace> <me>
 #: the prompt living here rather than in the runner, where it used to be one
 #: string that assumed every assistant had the same tools.
 default_prompt() {  # <request-json>
-  printf '%s' "$1" | jq -r '
+  local inline=false
+  [ "${HARNESS_OUTCOME:-tool}" = "inline" ] && inline=true
+  printf '%s' "$1" | jq -r --argjson inline "$inline" '
     (if .followup then
        "You asked for the following, and " + .entry.delegate + " took it on.\n"
        + "They have reported back without finishing it (the last move below).\n\n"
@@ -259,7 +261,14 @@ default_prompt() {  # <request-json>
       else "" end)
     + "Do what you can now, in the working directory. Stop when you reach a\n"
     + "stable point rather than looping. If you need a decision from somebody,\n"
-    + "say so plainly instead of guessing."'
+    + "say so plainly instead of guessing."
+    + (if $inline then
+        "\n\nEnd your reply with the outcome, in a fenced block exactly like this\n"
+        + "(outcome: delivered, progressed, blocked, declined or failed; the note is\n"
+        + "what the requester reads, so when you were asked a question it is the\n"
+        + "answer itself; a question only when blocked):\n\n"
+        + "```outcome\n{\"outcome\": \"delivered\", \"note\": \"...\"}\n```"
+      else "" end)'
 }
 
 #: The result, out of whatever the wrapper printed.
@@ -328,6 +337,11 @@ declared_outcome() {  # <workspace>
 #: installed runner is one file and has no repository behind it. `write_tool` is
 #: defined by the bundle; from a checkout the file is simply copied.
 install_outcome_tool() {  # <workspace> -> path, or nothing
+  # Inline outcomes: no tool, so the outcome rides in the reply and a quick
+  # answer is one model turn. Calling the tool cost two more turns, about 2 s of
+  # a 3.4 s answer (measured 2026-12-07), which is what made asking an agent
+  # slower than answering yourself.
+  [ "${HARNESS_OUTCOME:-tool}" = "inline" ] && return 1
   local dest="$1/.harness/report-outcome"
   mkdir -p "$1/.harness" || return 1
   if declare -F write_outcome_tool >/dev/null 2>&1; then
