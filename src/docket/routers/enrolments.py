@@ -34,6 +34,9 @@ class EnrolmentIn(BaseModel):
     label: str | None = None
     #: Carried onto the credential: whom it may name accountable besides itself.
     acts_for: list[str] = []
+    #: Carried onto the credential. Off: a ticket is how an agent enrols, and an
+    #: agent delivers rather than hands work on. Say true for a hub or a service.
+    may_hand_on: bool = False
     #: Short by default. A ticket that outlives its provisioning run is a
     #: long-lived secret that nobody is thinking of as one.
     expires_in_hours: int | None = Field(default=24, ge=1, le=24 * 30)
@@ -86,6 +89,7 @@ async def create(
         party=payload.party,
         label=payload.label,
         acts_for=payload.acts_for,
+        may_hand_on=payload.may_hand_on,
         token_hash=digest(token),
         expires_at=(
             datetime.now(UTC) + timedelta(hours=payload.expires_in_hours)
@@ -115,6 +119,7 @@ async def listing(
     return [
         {
             "id": str(r.id), "party": r.party, "label": r.label, "acts_for": r.acts_for,
+            "may_hand_on": r.may_hand_on,
             "expires_at": r.expires_at, "max_uses": r.max_uses,
             "used_count": r.used_count, "revoked_at": r.revoked_at,
             "live": _why_not(r) is None,
@@ -198,6 +203,7 @@ async def enrol(
         party=row.party,
         label=payload.label or row.label,
         acts_for=list(row.acts_for),
+        may_hand_on=row.may_hand_on,
         token_hash=digest(token),
         enrolment_id=row.id,
     )

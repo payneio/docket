@@ -40,6 +40,10 @@ class CredentialIn(BaseModel):
     #: Whom it may name accountable besides itself — a deputy's grant. Empty
     #: unless you mean it: naming someone accountable commits them.
     acts_for: list[str] = []
+    #: May open work for anyone (see `Credential.may_hand_on`). On for a
+    #: credential minted by hand -- a service, the hub; agents enrol by ticket,
+    #: where it is off.
+    may_hand_on: bool = True
 
     @field_validator("party")
     @classmethod
@@ -70,11 +74,16 @@ class GrantIn(BaseModel):
         return _grant(v)
 
 
+class HandOnIn(BaseModel):
+    may_hand_on: bool
+
+
 class CredentialOut(BaseModel):
     id: uuid.UUID
     party: str
     label: str | None
     acts_for: list[str]
+    may_hand_on: bool
     #: **Shown once.** Only the hash is stored, so this cannot be recovered — a
     #: lost credential is replaced, never recalled.
     token: str
@@ -92,12 +101,14 @@ async def issue(
         party=payload.party,
         label=payload.label,
         acts_for=payload.acts_for,
+        may_hand_on=payload.may_hand_on,
         token_hash=digest(token),
     )
     session.add(row)
     await session.flush()
     return CredentialOut(
-        id=row.id, party=row.party, label=row.label, acts_for=row.acts_for, token=token
+        id=row.id, party=row.party, label=row.label, acts_for=row.acts_for,
+        may_hand_on=row.may_hand_on, token=token,
     )
 
 
@@ -119,7 +130,7 @@ async def listing(
     return [
         {
             "id": str(r.id), "party": r.party, "label": r.label, "acts_for": r.acts_for,
-            "issued_at": r.issued_at, "last_used_at": r.last_used_at,
+            "may_hand_on": r.may_hand_on, "issued_at": r.issued_at, "last_used_at": r.last_used_at,
             "revoked_at": r.revoked_at,
         }
         for r in (await session.execute(stmt)).scalars()
@@ -147,6 +158,24 @@ async def grant(
     row.acts_for = payload.acts_for
     await session.flush()
     return {"id": str(row.id), "party": row.party, "acts_for": row.acts_for}
+
+
+@router.put("/{credential_id}/may_hand_on")
+async def set_hand_on(
+    credential_id: uuid.UUID,
+    payload: HandOnIn,
+    session: AsyncSession = Depends(get_session),
+    identity: Identity = Depends(current_identity),
+) -> dict:
+    """Say whether this credential may open work for anyone, or only ask whoever
+    gave it its work. Owner only. Turning it off touches nothing already opened."""
+    owner_only(identity)
+    row = await session.get(Credential, credential_id)
+    if row is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Not found")
+    row.may_hand_on = payload.may_hand_on
+    await session.flush()
+    return {"id": str(row.id), "party": row.party, "may_hand_on": row.may_hand_on}
 
 
 @router.delete("/{credential_id}")

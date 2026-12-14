@@ -23,7 +23,7 @@ is not a credential.
 
 from datetime import datetime
 
-from sqlalchemy import DateTime, Integer, Text, func
+from sqlalchemy import Boolean, DateTime, Integer, Text, false, func
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -43,6 +43,11 @@ class Enrolment(UUIDPrimaryKey, Base):
     #: by the owner when the ticket is issued and never by whoever spends it.
     acts_for: Mapped[list[str]] = mapped_column(
         ARRAY(Text), nullable=False, default=list, server_default="{}"
+    )
+    #: Carried onto the credential. Off unless the owner says otherwise: a ticket
+    #: is how an agent enrols, and agents deliver rather than hand work on.
+    may_hand_on: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
     )
     token_hash: Mapped[str] = mapped_column(Text, nullable=False, unique=True, index=True)
 

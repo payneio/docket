@@ -61,6 +61,9 @@ class Identity:
     is_operator: bool = False
     #: Whom else this caller may name accountable: the credential's grant.
     acts_for: frozenset[str] = frozenset()
+    #: May open work for anyone, not only ask whoever gave it its work. The
+    #: owner may; a credential may if it was granted (`Credential.may_hand_on`).
+    may_hand_on: bool = True
 
 
 def _constant_time_eq(given: str, expected: str) -> bool:
@@ -89,7 +92,8 @@ async def identify_token(session: AsyncSession, presented: str, via: str) -> Ide
     if row.last_used_at is None or now - row.last_used_at > _LAST_USED_RESOLUTION:
         row.last_used_at = now
     return Identity(
-        party=row.party, via=via, credential_id=row.id, acts_for=frozenset(row.acts_for)
+        party=row.party, via=via, credential_id=row.id, acts_for=frozenset(row.acts_for),
+        may_hand_on=row.may_hand_on,
     )
 
 

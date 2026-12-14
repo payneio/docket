@@ -262,6 +262,37 @@ async def may_name_accountable(
     return held is not None
 
 
+HAND_ON_REFUSED = (
+    "{party} may not hand work on: it delivers what it is asked for, and the party"
+    " that opens work has to review and settle it. Ask whoever gave you this work"
+    " -- an offer back to them about the same subject -- or say on the entry you"
+    " hold what else is needed."
+)
+
+
+async def is_question_up_the_chain(
+    session: AsyncSession, identity: Identity, delegate: str, subject: str
+) -> bool:
+    """Is this offer a question to whoever gave the caller its work?
+
+    The one offer a credential without `may_hand_on` may make: to the requester
+    of an open entry the caller has accepted, about the same subject. The
+    harness asks this way when it is blocked, and settles the question itself
+    when it is answered, so it never leaves an entry nobody closes.
+    """
+    held = await session.scalar(
+        select(Entry.id)
+        .where(
+            Entry.subject == subject,
+            Entry.delegate == identity.party,
+            Entry.requester == delegate,
+            Entry.state == "accepted",
+        )
+        .limit(1)
+    )
+    return held is not None
+
+
 async def offer(session: AsyncSession, payload: OfferCreate, identity: Identity) -> Entry:
     """Ask someone to discharge something. The offer *is* the entry's creation."""
     if payload.delegate == identity.party:
@@ -270,6 +301,14 @@ async def offer(session: AsyncSession, payload: OfferCreate, identity: Identity)
         # assignments were Paul to Paul, which is what this being expressible
         # costs: a register full of rows that say nothing about anybody.
         raise Rejected("a self-offer is not an offer; that is an intention, not an assignment")
+    if not (identity.is_operator or identity.may_hand_on) and not await is_question_up_the_chain(
+        session, identity, payload.delegate, payload.subject
+    ):
+        # 2026-12-13: the one agent-to-agent hand-off in the register sat
+        # delivered and unsettled for ten days, and hr's three questions to
+        # finance were never closed. An agent cannot review and settle what it
+        # opens; the hub can. So agents ask up the chain, and the hub hands on.
+        raise Rejected(HAND_ON_REFUSED.format(party=identity.party), 403)
     accountable = payload.accountable or identity.party
     if not await may_name_accountable(session, identity, accountable, payload.subject):
         raise Rejected(
@@ -310,7 +349,11 @@ async def apply_move(
     # only describe people who use it.
     mover = identity.party
     if payload.on_behalf_of and payload.on_behalf_of != identity.party:
-        if role_of(entry, identity.party) is None:
+        # The owner may too, on any entry: the way out when a party can no
+        # longer make its own move (an agent without a credential in reach, a
+        # leg orphaned by a retired agent). The move names the party it is
+        # for, and `recorded_by` names the owner, so the log says who did it.
+        if role_of(entry, identity.party) is None and not identity.is_operator:
             raise Rejected("only a party to this entry may record the other party's move", 403)
         mover = payload.on_behalf_of
 
@@ -324,6 +367,9 @@ async def apply_move(
         raise Rejected(str(exc), 409) from None
 
     if payload.move == "redirect":
+        if not (identity.is_operator or identity.may_hand_on):
+            # A redirect makes the mover the requester of the child: handing on.
+            raise Rejected(HAND_ON_REFUSED.format(party=identity.party), 403)
         if not payload.to:
             raise Rejected("redirect needs `to`")
         if payload.to == mover:

@@ -132,6 +132,24 @@ curl -X POST $WL/admin/tokens -H "Authorization: Bearer $WILD_LIFE_TOKEN" \
 
 Withdrawing a grant (`{"acts_for": []}`) touches no entry already opened under it.
 
+**Agents deliver; the hub hands work on.** Whoever opens work has to review and
+settle it, and an agent can't, so a credential carries `may_hand_on`. Without it,
+the one offer it may make is a question back to whoever gave it the work it holds
+(an offer to the requester of an entry it has accepted, about the same subject).
+That's how the harness asks when it is blocked, and it settles its own question
+when answered. It may not offer work to anyone else, or `redirect`. Credentials
+minted by hand default to on (a service, the hub); tickets default to off, since
+a ticket is how an agent enrols. Only the owner changes it:
+
+```bash
+curl -X PUT $D/credentials/<credential id>/may_hand_on -H "Authorization: Bearer $DOCKET_TOKEN" \
+     -d '{"may_hand_on": false}'
+```
+
+The owner may also record a move for a party that can't make it any more (an
+orphaned leg): `{"move":"settle","on_behalf_of":"<requester>","note":"..."}` on any
+entry. The move names that party in `by` and the owner in `recorded_by`.
+
 Docket used to identify local callers by unix uid over a socket, with the kernel
 vouching and no credential presented at all. That was the better answer where it
 applied, and it applied to three processes on one machine, needed accounts to

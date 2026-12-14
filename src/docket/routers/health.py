@@ -27,4 +27,5 @@ async def me(identity: Identity = Depends(current_identity)) -> dict:
         "credential": str(identity.credential_id) if identity.credential_id else None,
         "owner": identity.is_operator,
         "acts_for": sorted(identity.acts_for),
+        "may_hand_on": identity.may_hand_on,
     }

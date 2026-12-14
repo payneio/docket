@@ -20,7 +20,7 @@ import secrets
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, Text, func
+from sqlalchemy import Boolean, DateTime, ForeignKey, Text, func, true
 from sqlalchemy.dialects.postgresql import ARRAY, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -65,6 +65,15 @@ class Credential(UUIDPrimaryKey, Base):
     #: holder that could widen this would be granting itself authority.
     acts_for: Mapped[list[str]] = mapped_column(
         ARRAY(Text), nullable=False, default=list, server_default="{}"
+    )
+    #: May open work for anyone other than whoever gave it the work it holds:
+    #: offer freely, and redirect. Without it a credential can still ask a
+    #: question back up the chain -- an offer to the requester of an entry it
+    #: holds, about the same subject -- and nothing else. Off for fleet agents:
+    #: an agent delivers; handing work on is the hub's job, because the party
+    #: that opens work has to review and settle it (Paul, 2026-12-13). Owner set.
+    may_hand_on: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=true()
     )
     #: Unique, so a lookup is an index probe rather than a scan over every row.
     token_hash: Mapped[str] = mapped_column(Text, nullable=False, unique=True, index=True)
