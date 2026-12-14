@@ -18,7 +18,7 @@ from fastapi import APIRouter, Depends, Header, Query
 from fastapi.responses import StreamingResponse
 
 from docket import events, service
-from docket.auth import Identity, current_identity
+from docket.auth import Identity, identity_held_briefly
 from docket.db.session import AsyncSessionLocal
 
 router = APIRouter(tags=["stream"])
@@ -57,7 +57,7 @@ async def _catchup(identity: Identity, since: datetime) -> list[events.Event]:
 
 @router.get("/stream")
 async def stream(
-    identity: Identity = Depends(current_identity),
+    identity: Identity = Depends(identity_held_briefly),
     since: datetime | None = Query(
         None, description="replay moves after this instant before following live"
     ),

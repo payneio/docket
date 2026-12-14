@@ -14,7 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from docket import events, service, states
-from docket.auth import Identity, current_identity
+from docket.auth import Identity, current_identity, identity_held_briefly
 from docket.db.session import AsyncSessionLocal, get_session
 from docket.models.entries import Entry
 from docket.schemas.entries import EntryRead, MoveCreate, OfferCreate
@@ -196,16 +196,16 @@ async def wait_for_entry(
         description="comma-separated states to wait for; any terminal state also ends the wait",
     ),
     timeout: float = Query(60.0, ge=0, le=WAIT_MAX_SECONDS),
-    identity: Identity = Depends(current_identity),
+    identity: Identity = Depends(identity_held_briefly),
 ) -> EntryRead:
     """The entry, once it reaches one of `until` (or ends), or as it stands when
     `timeout` seconds pass. Lets a requester ask and hear the answer in one turn,
     instead of ending its turn and being woken by the delivery.
 
     A read, like the stream it is built on: it routes nothing. It reads in short
-    sessions of its own and holds none while it waits, so a waiting caller costs
-    the register a queue and nothing else (the stream once held a transaction
-    for as long as a client stayed connected).
+    sessions of its own and holds none while it waits -- the caller's identity
+    included (`identity_held_briefly`) -- so a waiting caller costs the register
+    a queue and nothing else.
     """
     return await _wait(entry_id, _wanted(until), timeout, identity)
 

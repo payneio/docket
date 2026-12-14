@@ -37,7 +37,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from docket.config import settings
-from docket.db.session import get_session
+from docket.db.session import AsyncSessionLocal, get_session
 from docket.models.credentials import Credential, digest
 
 #: Where the board keeps its token. HttpOnly and SameSite=Strict, so no script
@@ -119,6 +119,27 @@ async def current_identity(
     request: Request, session: AsyncSession = Depends(get_session)
 ) -> Identity:
     identity = await resolve_identity(request, session)
+    if identity is None:
+        raise HTTPException(
+            status.HTTP_401_UNAUTHORIZED, detail="No identity: no valid token"
+        )
+    return identity
+
+
+async def identity_held_briefly(request: Request) -> Identity:
+    """``current_identity`` for a response that outlives its handler.
+
+    The request's own session lives until the response is finished, and a
+    stream is finished when the client leaves. Looking the caller up through it
+    left a transaction open for every connected subscriber -- "idle in
+    transaction" for hours (2026-12-13: eighty minutes and counting), holding a
+    lock on ``credentials`` that a migration then queued behind, and every
+    credential lookup behind the migration. So: its own session, committed
+    (``last_used_at``) and returned to the pool before the response begins.
+    """
+    async with AsyncSessionLocal() as session:
+        identity = await resolve_identity(request, session)
+        await session.commit()
     if identity is None:
         raise HTTPException(
             status.HTTP_401_UNAUTHORIZED, detail="No identity: no valid token"

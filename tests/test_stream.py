@@ -7,6 +7,7 @@ lands would announce one, and a subscriber cannot un-see it.
 """
 
 import asyncio
+import inspect
 import json
 import uuid
 from datetime import UTC, datetime
@@ -191,3 +192,35 @@ async def test_the_new_delegate_hears_about_a_redirect(owner, agent):
     assert payload is not None
     assert payload["move"] == "offer" and payload["delegate"] == "mailto:sub@example.invalid"
     assert payload["entry_id"] != made["id"]
+
+
+# --- what a subscriber costs the database ------------------------------------
+
+
+async def test_a_long_lived_response_holds_no_connection(owner):
+    """2026-12-13: every `/stream` subscriber held a transaction open for as long
+    as it stayed connected -- the caller's identity was looked up through the
+    request's session, which lives until the response ends. A migration queued
+    behind them, and every credential lookup behind the migration. The stream
+    and the wait now look the caller up in a session of their own, closed
+    before the response begins."""
+    from starlette.requests import Request
+
+    from docket.auth import identity_held_briefly
+    from docket.config import settings
+    from docket.db.session import engine
+    from docket.routers.entries import wait_for_entry
+
+    request = Request({
+        "type": "http", "method": "GET", "path": "/stream", "query_string": b"",
+        "headers": [(b"authorization", f"Bearer {settings.token}".encode())],
+    })
+    before = engine.pool.checkedout()
+    identity = await identity_held_briefly(request)
+    assert identity.is_operator
+    assert engine.pool.checkedout() == before, "the lookup gave its connection back"
+
+    for route in (stream, wait_for_entry):
+        params = inspect.signature(route).parameters.values()
+        deps = [p.default.dependency for p in params if hasattr(p.default, "dependency")]
+        assert identity_held_briefly in deps, f"{route.__name__} must not hold the session"
