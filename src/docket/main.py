@@ -45,4 +45,8 @@ app.mount("/mcp", mcp_app)
 
 
 def run() -> None:
-    uvicorn.run(app, host=settings.host, port=settings.port)
+    # Every subscriber holds /stream open for as long as it runs, so a graceful
+    # shutdown that waits for connections waits until systemd kills it at 90s:
+    # every restart was a minute and a half with the whole fleet unable to reach
+    # the register (2026-12-13). Subscribers reconnect with ?since= and lose nothing.
+    uvicorn.run(app, host=settings.host, port=settings.port, timeout_graceful_shutdown=3)
