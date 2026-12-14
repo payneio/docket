@@ -265,7 +265,7 @@ while read -r entry; do
   fi
 
   outcome="$(printf '%s' "$result" | jq -r '.outcome')"
-  note="$(printf '%s' "$result" | jq -r '.note // empty' | head -c 400)"
+  note="$(clip_note "$(printf '%s' "$result" | jq -r '.note // empty')")"
   question="$(printf '%s' "$result" | jq -r '.question // empty')"
 
   # A claim of completion is checked, when there is anything to check it with.

@@ -371,6 +371,34 @@ normalise_outcome() {  # <json>
   ' 2>/dev/null
 }
 
+#: Clip a note to a character budget for the board, without ever splitting a
+#: multi-byte character or dropping a `needs:` line. `needs:` lines are
+#: load-bearing -- the hub opens a child entry from each one -- so they are kept
+#: whole and in place regardless of the budget; only prose is trimmed, and on a
+#: codepoint boundary (jq slices Unicode, never bytes). Prints nothing for an
+#: empty note, matching the `.note // empty` it replaces.
+clip_note() {  # <note-text> [budget=400]
+  printf '%s' "$1" | jq -Rrs --argjson b "${2:-400}" '
+    def clip($budget):
+      (. / "\n") as $lines
+      | reduce range(0; $lines|length) as $i ({out:[], used:0, stop:false};
+          $lines[$i] as $line
+          | if ($line | test("^[[:space:]]*needs:")) then
+              {out:(.out + [$line]), used:(.used + ($line|length) + 1), stop:.stop}
+            elif .stop or (.used >= $budget) then
+              .
+            else
+              ($budget - .used) as $room
+              | if ($line|length) <= $room
+                then {out:(.out + [$line]),            used:(.used + ($line|length) + 1), stop:false}
+                else {out:(.out + [$line[0:$room]]),   used:$budget,                      stop:true}
+                end
+            end)
+      | .out | join("\n");
+    rtrimstr("\n") | clip($b)
+  '
+}
+
 #: The outcome the assistant stated in its final response.
 #:
 #: The one channel every assistant has. Not all of them can write a file the
@@ -731,7 +759,7 @@ while read -r entry; do
   fi
 
   outcome="$(printf '%s' "$result" | jq -r '.outcome')"
-  note="$(printf '%s' "$result" | jq -r '.note // empty' | head -c 400)"
+  note="$(clip_note "$(printf '%s' "$result" | jq -r '.note // empty')")"
   question="$(printf '%s' "$result" | jq -r '.question // empty')"
 
   # A claim of completion is checked, when there is anything to check it with.
@@ -1622,13 +1650,20 @@ src_wrapper_echo() { cat <<'EOF_src_wrapper_echo'
 #
 # For exercising the runner: the contract is a subprocess and a JSON shape, so
 # the whole loop can be driven without a model, an API key, or a minute of
-# waiting. Set HARNESS_ECHO_OUTCOME to whichever branch you want to see.
+# waiting. Set HARNESS_ECHO_OUTCOME to whichever branch you want to see, and
+# HARNESS_ECHO_NOTE to put an exact note in its mouth (e.g. to drive the
+# runner's note-clipping with a crafted string) instead of the canned ones below.
 #
 # It is also the shortest possible answer to "what does a wrapper have to do".
 set -uo pipefail
 REQ="$(cat)"
 echo "echo wrapper saw: $(printf '%s' "$REQ" | jq -c '{entry: .entry.id, state: .entry.state, ws: .workspace}')" >&2
 printf '%s' "$REQ" | jq -r '.workspace' | xargs -I{} mkdir -p {}/.harness/echo
+
+if [ -n "${HARNESS_ECHO_NOTE:-}" ]; then
+  jq -nc --arg n "$HARNESS_ECHO_NOTE" '{outcome:"delivered", note:$n}'
+  exit 0
+fi
 
 case "${HARNESS_ECHO_OUTCOME:-progressed}" in
   blocked) jq -nc '{outcome:"blocked", note:"needs a decision",

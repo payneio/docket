@@ -351,6 +351,22 @@ curl -s -o /dev/null -X POST $D/entries/$F2/moves -H "$A" -H 'Content-Type: appl
 HARNESS_FOLLOWUP_LIMIT=1 HARNESS_ECHO_OUTCOME=progressed ./harness/runner >/dev/null 2>&1
 [ "$(moves $F2)" = "offer,update" ] && ok "stops answering at the cap" || bad "moves: $(moves $F2)"
 
+echo "== a note is clipped on characters, never bytes, and never drops a needs: line"
+PROSE450=$(printf 'x%.0s' $(seq 1 450))
+NEEDS_LINE="needs: coder to build the export endpoint, spec in docs/export.md"
+E7=$(offer needsline "say a lot, and end with a needs:")
+HARNESS_ECHO_NOTE="$PROSE450"$'\n'"$NEEDS_LINE" ./harness/runner >/dev/null 2>&1
+LN7="$(lastnote $E7)"
+[[ "$LN7" == *"$NEEDS_LINE" ]] && ok "needs: line kept whole past the budget" || bad "needs: line lost or cut: ${LN7: -80}"
+
+BOUNDARY=$(printf 'a%.0s' $(seq 1 399))'é'$(printf 'a%.0s' $(seq 1 50))
+E8=$(offer boundary "a multi-byte char sits across the budget's 400th byte")
+HARNESS_ECHO_NOTE="$BOUNDARY" ./harness/runner >/dev/null 2>&1
+LN8="$(lastnote $E8)"
+printf '%s' "$LN8" | iconv -f utf-8 -t utf-8 >/dev/null 2>&1 \
+  && [[ "$LN8" == *é ]] && ok "clipped on a codepoint boundary, character kept whole" \
+  || bad "invalid UTF-8 or split character: ${LN8: -20}"
+
 kill $SRV 2>/dev/null; wait $SRV 2>/dev/null
 uv run python -c "
 import asyncio

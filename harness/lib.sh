@@ -329,6 +329,34 @@ normalise_outcome() {  # <json>
   ' 2>/dev/null
 }
 
+#: Clip a note to a character budget for the board, without ever splitting a
+#: multi-byte character or dropping a `needs:` line. `needs:` lines are
+#: load-bearing -- the hub opens a child entry from each one -- so they are kept
+#: whole and in place regardless of the budget; only prose is trimmed, and on a
+#: codepoint boundary (jq slices Unicode, never bytes). Prints nothing for an
+#: empty note, matching the `.note // empty` it replaces.
+clip_note() {  # <note-text> [budget=400]
+  printf '%s' "$1" | jq -Rrs --argjson b "${2:-400}" '
+    def clip($budget):
+      (. / "\n") as $lines
+      | reduce range(0; $lines|length) as $i ({out:[], used:0, stop:false};
+          $lines[$i] as $line
+          | if ($line | test("^[[:space:]]*needs:")) then
+              {out:(.out + [$line]), used:(.used + ($line|length) + 1), stop:.stop}
+            elif .stop or (.used >= $budget) then
+              .
+            else
+              ($budget - .used) as $room
+              | if ($line|length) <= $room
+                then {out:(.out + [$line]),            used:(.used + ($line|length) + 1), stop:false}
+                else {out:(.out + [$line[0:$room]]),   used:$budget,                      stop:true}
+                end
+            end)
+      | .out | join("\n");
+    rtrimstr("\n") | clip($b)
+  '
+}
+
 #: The outcome the assistant stated in its final response.
 #:
 #: The one channel every assistant has. Not all of them can write a file the
