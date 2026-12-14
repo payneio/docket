@@ -66,6 +66,29 @@ Two things follow:
 If you say it more than once, the last one counts — so if you sketch the format
 while thinking aloud, put the real answer at the end.
 
+## Other work is not yours to hand out
+
+The only entry you can move is this one, and you move it by saying its outcome.
+This session holds no register credential: if you try to reach the register
+yourself you will get a 401. That is by design, not a fault to report or work
+around.
+
+If you find that somebody else needs to do something (another agent should
+build it, research it, design it), **say so in your note, first, one line
+each:**
+
+````
+```outcome
+{"outcome": "delivered",
+ "note": "needs: coder to build the export endpoint, spec in docs/export.md\nDesign done; see docs/export.md."}
+```
+````
+
+Whoever offered you this work reads every `needs:` line and hands it on, or
+tells you why not. Put them at the start: the note is cut at 400 characters.
+Do not offer work to anyone, look for credentials, or contact another agent
+directly.
+
 ## Do not
 
 - Poll or write to any task system yourself. You will duplicate what is already
