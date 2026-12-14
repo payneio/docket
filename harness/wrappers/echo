@@ -3,13 +3,20 @@
 #
 # For exercising the runner: the contract is a subprocess and a JSON shape, so
 # the whole loop can be driven without a model, an API key, or a minute of
-# waiting. Set HARNESS_ECHO_OUTCOME to whichever branch you want to see.
+# waiting. Set HARNESS_ECHO_OUTCOME to whichever branch you want to see, and
+# HARNESS_ECHO_NOTE to put an exact note in its mouth (e.g. to drive the
+# runner's note-clipping with a crafted string) instead of the canned ones below.
 #
 # It is also the shortest possible answer to "what does a wrapper have to do".
 set -uo pipefail
 REQ="$(cat)"
 echo "echo wrapper saw: $(printf '%s' "$REQ" | jq -c '{entry: .entry.id, state: .entry.state, ws: .workspace}')" >&2
 printf '%s' "$REQ" | jq -r '.workspace' | xargs -I{} mkdir -p {}/.harness/echo
+
+if [ -n "${HARNESS_ECHO_NOTE:-}" ]; then
+  jq -nc --arg n "$HARNESS_ECHO_NOTE" '{outcome:"delivered", note:$n}'
+  exit 0
+fi
 
 case "${HARNESS_ECHO_OUTCOME:-progressed}" in
   blocked) jq -nc '{outcome:"blocked", note:"needs a decision",
