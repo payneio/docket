@@ -204,6 +204,7 @@ async def test_a_long_lived_response_holds_no_connection(owner):
     behind them, and every credential lookup behind the migration. The stream
     and the wait now look the caller up in a session of their own, closed
     before the response begins."""
+    from sqlalchemy.pool import QueuePool
     from starlette.requests import Request
 
     from docket.auth import identity_held_briefly
@@ -211,14 +212,17 @@ async def test_a_long_lived_response_holds_no_connection(owner):
     from docket.db.session import engine
     from docket.routers.entries import wait_for_entry
 
+    pool = engine.pool
+    assert isinstance(pool, QueuePool)
+
     request = Request({
         "type": "http", "method": "GET", "path": "/stream", "query_string": b"",
         "headers": [(b"authorization", f"Bearer {settings.token}".encode())],
     })
-    before = engine.pool.checkedout()
+    before = pool.checkedout()
     identity = await identity_held_briefly(request)
     assert identity.is_operator
-    assert engine.pool.checkedout() == before, "the lookup gave its connection back"
+    assert pool.checkedout() == before, "the lookup gave its connection back"
 
     for route in (stream, wait_for_entry):
         params = inspect.signature(route).parameters.values()
